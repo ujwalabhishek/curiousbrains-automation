@@ -1,4 +1,5 @@
 {
   "task": "CB-001",
-  "status": "Done"
+  "status": "Done",
+  "retry": 1
 }
