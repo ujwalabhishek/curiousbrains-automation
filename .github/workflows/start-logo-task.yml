@@ -15,10 +15,11 @@ jobs:
         run: |
           set -euo pipefail
           data=$(gh api graphql -f query='query { user(login:"ujwalabhishek"){projectV2(number:1){id fields(first:50){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}} repository(owner:"ujwalabhishek",name:"curiousbrains-automation"){issue(number:2){id}}}')
+          jq -c '.data.user.projectV2.fields.nodes[] | select(.name=="Status") | [.options[].name]' <<< "$data"
           project=$(jq -er '.data.user.projectV2.id' <<< "$data")
           field=$(jq -er '.data.user.projectV2.fields.nodes[] | select(.name=="Status") | .id' <<< "$data")
-          option=$(jq -er '.data.user.projectV2.fields.nodes[] | select(.name=="Status") | .options[] | select(.name=="In Progress") | .id' <<< "$data")
+          option=$(jq -er '.data.user.projectV2.fields.nodes[] | select(.name=="Status") | .options[] | select((.name | ascii_downcase)=="in progress") | .id' <<< "$data")
           issue=$(jq -er '.data.repository.issue.id' <<< "$data")
           item=$(gh api graphql -f query='mutation($p:ID!,$n:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$n}){item{id}}}' -f p="$project" -f n="$issue" --jq '.data.addProjectV2ItemById.item.id')
           gh api graphql -f query='mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}' -f p="$project" -f i="$item" -f f="$field" -f o="$option" >/dev/null
-          gh api graphql -f query='query($i:ID!){node(id:$i){... on ProjectV2Item{fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}' -f i="$item" | jq -e '.data.node.fieldValueByName.name=="In Progress"'
+          gh api graphql -f query='query($i:ID!){node(id:$i){... on ProjectV2Item{fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}' -f i="$item" | jq -e '(.data.node.fieldValueByName.name | ascii_downcase)=="in progress"'
