@@ -1,0 +1,23 @@
+name: Start CuriousBrains logo task
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/start-logo-task.yml']
+permissions:
+  contents: read
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set and verify the logo issue status
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: |
+          set -euo pipefail
+          data=$(gh api graphql -f query='query { user(login:"ujwalabhishek"){projectV2(number:1){id field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}} repository(owner:"ujwalabhishek",name:"curiousbrains-automation"){issue(number:2){projectItems(first:100){nodes{id project{id}}}}}}')
+          project=$(jq -er '.data.user.projectV2.id' <<< "$data")
+          field=$(jq -er '.data.user.projectV2.field.id' <<< "$data")
+          option=$(jq -er '.data.user.projectV2.field.options[] | select(.name=="In Progress") | .id' <<< "$data")
+          item=$(jq -er --arg p "$project" '.data.repository.issue.projectItems.nodes[] | select(.project.id==$p) | .id' <<< "$data")
+          gh api graphql -f query='mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}' -f p="$project" -f i="$item" -f f="$field" -f o="$option" >/dev/null
+          gh api graphql -f query='query($i:ID!){node(id:$i){... on ProjectV2Item{fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}' -f i="$item" | jq -e '.data.node.fieldValueByName.name=="In Progress"'
