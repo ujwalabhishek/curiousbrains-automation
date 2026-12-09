@@ -5,15 +5,18 @@ on:
     paths: ['.github/workflows/link-cb-002.yml']
 permissions:
   contents: read
+  issues: write
 jobs:
   link:
     runs-on: ubuntu-latest
     steps:
       - name: Link existing issues and verify project membership
         env:
+          ISSUE_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
         run: |
           set -euo pipefail
+          issue_api() { GH_TOKEN="$ISSUE_TOKEN" gh api "$@"; }
           repo=ujwalabhishek/curiousbrains-automation
           board_items() {
             gh api graphql -f query='query { user(login:"ujwalabhishek"){projectV2(number:1){id items(first:100){pageInfo{hasNextPage} nodes{id content{__typename ... on DraftIssue{title} ... on Issue{title number repository{nameWithOwner}}}}}}}}' --jq '.data.user.projectV2'
@@ -28,13 +31,13 @@ jobs:
           fi
           parent=$(gh api graphql -f query='query($i:ID!){node(id:$i){... on ProjectV2Item{content{... on Issue{number repository{nameWithOwner}}}}}}' -f i="$card" | jq -er --arg repo "$repo" '.data.node.content | select(.repository.nameWithOwner==$repo) | .number')
           for child in 2 3 4 5; do
-            if ! gh api "repos/$repo/issues/$parent/sub_issues" --paginate --jq '.[].number' | grep -Fxq "$child"; then
-              id=$(gh api "repos/$repo/issues/$child" --jq .id)
-              gh api --method POST "repos/$repo/issues/$parent/sub_issues" -F sub_issue_id="$id" >/dev/null
+            if ! issue_api "repos/$repo/issues/$parent/sub_issues" --paginate --jq '.[].number' | grep -Fxq "$child"; then
+              id=$(issue_api "repos/$repo/issues/$child" --jq .id)
+              issue_api --method POST "repos/$repo/issues/$parent/sub_issues" -F sub_issue_id="$id" >/dev/null
             fi
-            node=$(gh api "repos/$repo/issues/$child" --jq .node_id)
+            node=$(issue_api "repos/$repo/issues/$child" --jq .node_id)
             gh api graphql -f query='mutation($p:ID!,$n:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$n}){item{id}}}' -f p="$project" -f n="$node" >/dev/null
           done
-          gh api "repos/$repo/issues/$parent/sub_issues" --paginate | jq -e '([2,3,4,5] - map(.number)) == []'
+          issue_api "repos/$repo/issues/$parent/sub_issues" --paginate | jq -e '([2,3,4,5] - map(.number)) == []'
           board_items | jq -e --arg repo "$repo" '([2,3,4,5] - [.items.nodes[].content | select(.repository.nameWithOwner==$repo) | .number]) == []'
           echo "Verified CB-002 parent #$parent with sub-issues #2–#5 on project 1"
