@@ -1,0 +1,204 @@
+
+name: Create CuriousBrains Tasks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  create-tasks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Create Kanban tickets
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: |
+          python3 <<'PY'
+          import os, json, urllib.request
+
+          TOKEN = os.environ["GH_TOKEN"]
+          OWNER = "ujwalabhishek"
+          PROJECT_NUMBER = 1
+
+          def graphql(query, variables):
+              data = json.dumps({
+                  "query": query,
+                  "variables": variables
+              }).encode()
+              req = urllib.request.Request(
+                  "https://api.github.com/graphql",
+                  data=data,
+                  headers={
+                      "Authorization": f"Bearer {TOKEN}",
+                      "Content-Type": "application/json",
+                      "User-Agent": "CuriousBrains-Automation"
+                  }
+              )
+              with urllib.request.urlopen(req) as r:
+                  result = json.load(r)
+              if result.get("errors"):
+                  raise RuntimeError(result["errors"])
+              return result["data"]
+
+          project = graphql("""
+            query($owner: String!, $number: Int!) {
+              user(login: $owner) {
+                projectV2(number: $number) {
+                  id
+                  fields(first: 30) {
+                    nodes {
+                      ... on ProjectV2SingleSelectField {
+                        id
+                        name
+                        options { id name }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          """, {
+              "owner": OWNER,
+              "number": PROJECT_NUMBER
+          })["user"]["projectV2"]
+
+          if not project:
+              raise RuntimeError("Project not found")
+
+          project_id = project["id"]
+
+          tasks = [
+              ("CB-001", "Create Instagram business account"),
+              ("CB-002", "Set Instagram logo and bio"),
+              ("CB-003", "Configure Instagram account security"),
+              ("CB-004", "Complete Facebook business page"),
+              ("CB-005", "Connect Facebook and Instagram"),
+              ("CB-006", "Set up SuperProfile store"),
+              ("CB-007", "Configure payment and payout details"),
+              ("CB-008", "Create CuriousBrains landing page"),
+              ("CB-009", "Finalize first colouring ebook"),
+              ("CB-010", "Design ebook cover and mockups"),
+              ("CB-011", "Write product descriptions"),
+              ("CB-012", "Decide product pricing"),
+              ("CB-013", "Upload first digital product"),
+              ("CB-014", "Test checkout and file download"),
+              ("CB-015", "Prepare 10 Instagram posts"),
+              ("CB-016", "Create promotional Reels"),
+              ("CB-017", "Research Pinterest marketing"),
+              ("CB-018", "Configure Meta Ads Manager"),
+              ("CB-019", "Plan first advertising experiment"),
+              ("CB-020", "Set up daily sales tracking")
+          ]
+
+          # Read all existing project item titles.
+          existing = set()
+          cursor = None
+
+          while True:
+              result = graphql("""
+                query($id: ID!, $cursor: String) {
+                  node(id: $id) {
+                    ... on ProjectV2 {
+                      items(first: 100, after: $cursor) {
+                        nodes {
+                          content {
+                            ... on DraftIssue { title }
+                            ... on Issue { title }
+                            ... on PullRequest { title }
+                          }
+                        }
+                        pageInfo {
+                          hasNextPage
+                          endCursor
+                        }
+                      }
+                    }
+                  }
+                }
+              """, {"id": project_id, "cursor": cursor})
+
+              page = result["node"]["items"]
+              for item in page["nodes"]:
+                  content = item.get("content") or {}
+                  if content.get("title"):
+                      existing.add(content["title"])
+
+              if not page["pageInfo"]["hasNextPage"]:
+                  break
+              cursor = page["pageInfo"]["endCursor"]
+
+          status_field = next(
+              (f for f in project["fields"]["nodes"]
+               if f and f.get("name") == "Status"),
+              None
+          )
+
+          todo_option = None
+          if status_field:
+              todo_option = next(
+                  (o for o in status_field["options"]
+                   if o["name"].lower() == "to do"),
+                  None
+              )
+
+          created = 0
+
+          for code, title in tasks:
+              full_title = f"{code} | {title}"
+
+              if full_title in existing:
+                  print("SKIPPED:", full_title)
+                  continue
+
+              result = graphql("""
+                mutation($project: ID!, $title: String!) {
+                  addProjectV2DraftIssue(input: {
+                    projectId: $project
+                    title: $title
+                  }) {
+                    projectItem { id }
+                  }
+                }
+              """, {
+                  "project": project_id,
+                  "title": full_title
+              })
+
+              item_id = result[
+                  "addProjectV2DraftIssue"
+              ]["projectItem"]["id"]
+
+              if status_field and todo_option:
+                  graphql("""
+                    mutation(
+                      $project: ID!,
+                      $item: ID!,
+                      $field: ID!,
+                      $option: String!
+                    ) {
+                      updateProjectV2ItemFieldValue(input: {
+                        projectId: $project
+                        itemId: $item
+                        fieldId: $field
+                        value: {
+                          singleSelectOptionId: $option
+                        }
+                      }) {
+                        projectV2Item { id }
+                      }
+                    }
+                  """, {
+                      "project": project_id,
+                      "item": item_id,
+                      "field": status_field["id"],
+                      "option": todo_option["id"]
+                  })
+
+              created += 1
+              print("CREATED:", full_title)
+
+          print(f"Completed. Created {created} tasks.")
+          PY
