@@ -1,0 +1,35 @@
+name: Link CB-002 branding sub-issues
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/link-cb-002.yml']
+permissions:
+  contents: read
+jobs:
+  link:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Link existing issues and verify project membership
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo=ujwalabhishek/curiousbrains-automation
+          project=$(gh project view 1 --owner ujwalabhishek --format json --jq .id)
+          item=$(gh project item-list 1 --owner ujwalabhishek --limit 1000 --format json | jq -er '[.items[] | select(.title | test("^CB-002\\b"))] | select(length==1) | .[0]')
+          card=$(jq -r .id <<< "$item")
+          if [[ $(jq -r .content.type <<< "$item") == DraftIssue ]]; then
+            repository=$(gh api "repos/$repo" --jq .node_id)
+            gh api graphql -f query='mutation($i:ID!,$r:ID!){convertProjectV2DraftIssueItemToIssue(input:{itemId:$i,repositoryId:$r}){clientMutationId}}' -f i="$card" -f r="$repository" >/dev/null
+          fi
+          parent=$(gh api graphql -f query='query($i:ID!){node(id:$i){... on ProjectV2Item{content{... on Issue{number repository{nameWithOwner}}}}}}' -f i="$card" | jq -er --arg repo "$repo" '.data.node.content | select(.repository.nameWithOwner==$repo) | .number')
+          for child in 2 3 4 5; do
+            if ! gh api "repos/$repo/issues/$parent/sub_issues" --paginate --jq '.[].number' | grep -Fxq "$child"; then
+              id=$(gh api "repos/$repo/issues/$child" --jq .id)
+              gh api --method POST "repos/$repo/issues/$parent/sub_issues" -F sub_issue_id="$id" >/dev/null
+            fi
+            gh project item-add 1 --owner ujwalabhishek --url "https://github.com/$repo/issues/$child" >/dev/null
+          done
+          gh api "repos/$repo/issues/$parent/sub_issues" --paginate | jq -e '([2,3,4,5] - map(.number)) == []'
+          gh project item-list 1 --owner ujwalabhishek --limit 1000 --format json | jq -e --arg repo "$repo" '([2,3,4,5] - [.items[].content | select(.repository==$repo) | .number]) == []'
+          echo "Verified CB-002 parent #$parent with sub-issues #2–#5 on project 1"
