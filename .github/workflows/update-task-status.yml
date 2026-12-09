@@ -1,0 +1,55 @@
+name: Update CuriousBrains Task Status
+on:
+  push:
+    paths:
+      - 'task-updates/*.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Update project status
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 <<'PY'
+          import os,json,re,glob,subprocess,urllib.request
+          def graphql(q,v={}):
+              req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps({'query':q,'variables':v}).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/json'})
+              with urllib.request.urlopen(req) as resp: result=json.load(resp)
+              if result.get('errors'): raise RuntimeError(result['errors'])
+              return result['data']
+          project=graphql('query { user(login:"ujwalabhishek") { projectV2(number:1) { id fields(first:50) { nodes { ... on ProjectV2SingleSelectField { id name options { id name } } } } } } }')['user']['projectV2']
+          status=next(f for f in project['fields']['nodes'] if f and f.get('name')=='Status')
+          opts={x['name'].lower():x['id'] for x in status['options']}
+          if os.environ['EVENT']=='push':
+              files=subprocess.check_output(['git','diff','--name-only',os.environ['BEFORE'],os.environ['AFTER'],'--','task-updates/'],text=True).splitlines()
+          else: files=glob.glob('task-updates/*.json')
+          updates=[]
+          for file in files:
+              if not re.fullmatch(r'task-updates/[\w-]+\.json',file) or not os.path.isfile(file): continue
+              obj=json.load(open(file)); code=obj['task']; state=obj['status'].lower()
+              if not re.fullmatch(r'CB-\d{3}',code) or state not in ('backlog','to do','in progress','review','done'): raise ValueError('Invalid update')
+              updates.append((code,state))
+          items={};cursor=None
+          while True:
+              result=graphql('query($id:ID!,$after:String){node(id:$id){... on ProjectV2{items(first:100,after:$after){nodes{id content{... on DraftIssue{title} ... on Issue{title}}} pageInfo{hasNextPage endCursor}}}}}',{'id':project['id'],'after':cursor})['node']['items']
+              for item in result['nodes']:
+                  title=(item.get('content') or {}).get('title','')
+                  match=re.match(r'^(CB-\d{3})(?:\b|\s*[-|:])',title)
+                  if match: items[match.group(1)]=item['id']
+              if not result['pageInfo']['hasNextPage']:break
+              cursor=result['pageInfo']['endCursor']
+          for code,state in updates:
+              if code not in items or state not in opts:raise ValueError('Missing item or status: '+code+' '+state)
+              graphql('mutation($p:ID!,$i:ID!,$f:ID!,$o:String!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{singleSelectOptionId:$o}}){projectV2Item{id}}}',{'p':project['id'],'i':items[code],'f':status['id'],'o':opts[state]})
+              print(code,'=>',state)
+          PY
